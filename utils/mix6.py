@@ -207,9 +207,35 @@ ALL_SEGMENTS = {
 # is a zone no model may see (the label itself is not read by any other corpus)
 PRIZE_SEGMENTS = {str(HOLDOUT): Segment(HOLDOUT_RENDER, "0846A", FLAT_DEPTH_0846A, False, HOLDOUT_NAME)}
 
+# PHerc0257 sheets: prizesheet_12_14_trfix_bot_ext_flatboi_kit is the held-out prize sheet; prizesheet_12_13 + 19 hx6 tiles are training targets (with 20vx exclusions)
+PRIZE_257_FINAL_SHEET = "prizesheet_12_14_trfix_bot_ext_flatboi_kit"
+PRIZE_257_FINAL_ALIAS = "20261214130000"
+TRAIN_257_SHEET = "prizesheet_12_13"
+TRAIN_257_ALIAS = "20261213130000"
+PRIZE_257_FINAL_SEGMENT = {PRIZE_257_FINAL_ALIAS: Segment(PRIZE_257_FINAL_SHEET, "0257", FLAT_DEPTH_0846A, False, PRIZE_257_FINAL_SHEET)}
+TRAIN_257_SEGMENT = {TRAIN_257_ALIAS: Segment(TRAIN_257_SHEET, "0257", FLAT_DEPTH_0846A, False, TRAIN_257_SHEET)}
+
+
+def pherc0257_segments() -> dict[str, Segment]:
+    """The 19 hand-labelled hx6 tiles (output/hx6_257_labelled/tiles.json) plus prizesheet_12_13 when labelled."""
+    segments = {}
+    manifest = REPO / "output" / "hx6_257_labelled" / "tiles.json"
+    if manifest.is_file():
+        for r in json.loads(manifest.read_text(encoding="utf-8")):
+            segments[str(r["alias"])] = Segment(str(r["render"]), "0257", FLAT_DEPTH_0846A, True, str(r["render"]))
+    if (REPO / "dilated_inklabels" / f"{TRAIN_257_SHEET}.png").is_file() or (REPO / "dilated_inklabels" / f"{TRAIN_257_ALIAS}.png").is_file():
+        segments.update(TRAIN_257_SEGMENT)
+    return segments
+
 
 def segment_of(alias) -> Segment:
-    return ALL_SEGMENTS.get(str(alias)) or PRIZE_SEGMENTS[str(alias)]
+    return (
+        ALL_SEGMENTS.get(str(alias))
+        or PRIZE_257_FINAL_SEGMENT.get(str(alias))
+        or TRAIN_257_SEGMENT.get(str(alias))
+        or pherc0257_segments().get(str(alias))
+        or PRIZE_SEGMENTS[str(alias)]
+    )
 
 
 # the default corpus (mix28): the 0846A sheets of SHEETS_0846A and the donors of DOMAINS
@@ -225,7 +251,7 @@ SEGMENTS = {alias: segment for alias, segment in ALL_SEGMENTS.items() if alias i
 #   0846a  the 11 sheets of mix25 only
 #   mix18  the reader-v3 / v8-in default: the 14 mix26 sheets + 4 donors (0009B 487, 0139 w041, 1447 w060, 0500P2 -1)
 #   prize  the prize sheet alone (the special fine-tune of utils/prize_finetune.py; reader-v3 and v8-in only, HercUeNet has its own entry)
-CORPORA = ("mix28", "mix28x", "mix28x_new", "mix26", "mix25", "mix22", "mix18", "0846a", "prize", "0846a_prize", "0846a_487")
+CORPORA = ("mix28", "mix28x", "mix28x_new", "0257", "mix28_257", "mix26", "mix25", "mix22", "mix18", "0846a", "prize", "0846a_prize", "0846a_487")
 # VESUVIUS_CORPUS=0846a_487 trains all three models on the 14 PHerc0846A sheets + PHerc0009B patch 487 only (the run names carry the corpus)
 CORPUS = os.environ.get("VESUVIUS_CORPUS", "mix28x_new")  # mix28x_new: mix28 + the 2 hand 0846B sheets + the regenerated x export (mix28x = the same with the first x export)
 FINETUNE_CORPUS = CORPUS  # finetune_studio.py, finetune_readerv3.py and finetune_v8in.py
@@ -262,7 +288,7 @@ def is_labelled(alias) -> bool:
     """False for a donor whose label has no ink or whose train mask supervises nothing (a placeholder): the trainers skip it.
     The PHerc0846A sheets always count (their labels and masks are the flat aliases of the renders)."""
     alias = str(alias)
-    segment = ALL_SEGMENTS.get(alias)
+    segment = ALL_SEGMENTS.get(alias) or pherc0257_segments().get(alias)
     if segment is None or not segment.split_masked:
         return True
     stamps = tuple((path.stat().st_mtime_ns, path.stat().st_size) if path.is_file() else None
@@ -303,6 +329,10 @@ def _corpus_segments(name: str) -> dict[str, Segment]:
     if name == "mix28x_new":
         return {**SEGMENTS, **{alias: segment for alias, segment in ALL_SEGMENTS.items()
                                if int(alias) in NEW_HAND_SHEETS or int(alias) in HERCULEX2_TRAIN}}
+    if name == "0257":
+        return pherc0257_segments()
+    if name == "mix28_257":
+        return {**SEGMENTS, **pherc0257_segments()}
     if name == "mix26":
         return _frozen(SEGMENTS)
     if name == "prize":
@@ -491,7 +521,15 @@ def volume_id(alias) -> str:
 
 
 def volume_path(alias) -> Path:
-    """the zarr every training reads for this alias (the 0846A sheets read their render)."""
+    """the zarr every training reads for this alias (the 0846A and 0257 sheets read their render)."""
+    s = str(alias)
+    if s == PRIZE_257_FINAL_ALIAS or s == PRIZE_257_FINAL_SHEET:
+        return zarr_dir() / f"{PRIZE_257_FINAL_SHEET}.zarr"
+    if s == TRAIN_257_ALIAS or s == TRAIN_257_SHEET:
+        return zarr_dir() / f"{TRAIN_257_SHEET}.zarr"
+    s257 = pherc0257_segments().get(s)
+    if s257 is not None:
+        return zarr_dir() / f"{s257.render}.zarr"
     return zarr_dir() / f"{render_id(alias) if int(alias) in SHEETS_0846A_ALL or int(alias) == HOLDOUT else volume_id(alias)}.zarr"
 
 

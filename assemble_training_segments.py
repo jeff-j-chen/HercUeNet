@@ -72,9 +72,11 @@ BUCKET = "https://vesuvius-challenge-open-data.s3.amazonaws.com"
 def _default_zarr_dir():
     if os.name != "posix":
         return r"C:\Users\ChenJeff\Documents\ves_zarrs2"
-    # distinguish desktop (external Seagate) from runpod
     if os.path.exists("/media/jeff/Seagate/"):
         return "/media/jeff/Seagate/ves_zarrs2"
+    local_zarr = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ves_zarrs2")
+    if os.path.isdir(local_zarr) or not os.path.exists("/vesuvius/ves_zarrs2"):
+        return local_zarr
     return "/vesuvius/ves_zarrs2"
 ZARR_DIR = os.getenv("VESUVIUS_ZARR_PATH", _default_zarr_dir())
 TMP = "_ves_tmp"
@@ -87,7 +89,12 @@ VOL9_NAME = "9.362um-1.2m-113keV-volume-20250728140407.zarr"
 # depth-13 aliases (assemble_test_segments.make_flat_alias).
 # name (utils/mix6.py SHEETS_0846A / HOLDOUT_NAME) -> (render zarr id, flat alias, mesh under tifxyz/)
 VOL_0846A = (f"{BUCKET}/PHerc0846A/volumes/20250728152254-9.362um-1.2m-113keV-masked.zarr/0", "14019,7726,7726")
+VOL_0257 = (f"{BUCKET}/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked.zarr/0", "18872,8388,8388")
 PRIZE_NAME = "PRIZESHEET_11_19_flatboi"  # utils/mix6.py PRIZE_SHEET
+MESHES_0257 = {
+    "prizesheet_12_14_trfix_bot_ext_flatboi_kit": ("prizesheet_12_14_trfix_bot_ext_flatboi_kit", "20261214130000", "prizesheet_12_14_trfix_bot_ext_flatboi_kit"),
+    "prizesheet_12_13": ("prizesheet_12_13", "20261213130000", "prizesheet_12_13"),
+}
 MESHES_0846A = {
     "auto_grown_20260927134928530_abf": (
         "20260927134928", "20260927134931", "quick_patches_from_D/PHerc0846A/auto_grown_20260927134928530_abf"),
@@ -209,6 +216,7 @@ SEGMENTS = [
     ("seg0814_459", "PHerc0814/segments/20250925222237-auto_grown_20250925222237459", "20250925222237"),
     ("title", "PHerc0139/segments/20260422000000-title_2026042222_zmid_flatboi", "20260422000000"),
     *((name, "", render) for name, (render, _alias, _mesh) in MESHES_0846A.items()),
+    *((name, "", render) for name, (render, _alias, _mesh) in MESHES_0257.items()),
     *((name, "", render) for name, (render, _mesh) in EVAL_MESHES_0846A.items()),
     *((name, "", name) for name in EVAL_QUICK_0846A),
 ]
@@ -1706,8 +1714,38 @@ def _assemble_0846a(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=Fal
     print(f"  [alias] {alias} -> {zid}: flat depth-13 surface, norm and anchors ready")
 
 
+def _assemble_0257(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=False):
+    """render a PHerc0257 sheet (prizesheet_12_14_final, prizesheet_12_13, or a cropped hx6 tile) + flat depth-13 alias."""
+    import assemble_test_segments as test_assembler
+
+    if name in MESHES_0257:
+        _render, alias, mesh = MESHES_0257[name]
+    else:
+        # hx6 tile render name ph257_hx6_r<r>_c<c>
+        tile = name.removeprefix("ph257_hx6_")
+        from utils import mix6
+        alias = next(a for a, seg in mix6.pherc0257_segments().items() if seg.render == name)
+        mesh = f"hx6_257_tiles/{tile}"
+    os.makedirs(ZARR_DIR, exist_ok=True)
+    os.makedirs(test_assembler.EXTRAS_MASK_DIR, exist_ok=True)
+    _zid, status = test_assembler.render_fragment(
+        zid, mesh, *VOL_0257, workers, ZARR_DIR, test_assembler.SCRIPT_DIR, chunk_depth, chunk_y, chunk_x,
+        force=force, mask_dir=test_assembler.EXTRAS_MASK_DIR, output_dtype=test_assembler.EXTRAS_DTYPE,
+        drop_cache=True, crop_valid=False)
+    if not status.startswith("OK"):
+        raise RuntimeError(f"render {zid}: {status}")
+    link = os.path.join(test_assembler.MASK_DIR, f"{zid}.png")
+    if not os.path.lexists(link):
+        os.symlink(os.path.join(test_assembler.EXTRAS_SUBDIR, f"{zid}.png"), link)
+    with _ALIAS_LOCK:
+        status = test_assembler.make_flat_alias(zid, alias, ZARR_DIR)
+    if status != "OK":
+        raise RuntimeError(f"flat alias {alias}: {status}")
+    print(f"  [alias] {alias} -> {zid}: flat depth-13 surface, norm and anchors ready")
+
+
 def _eval_mask_dir(name):
-    return os.path.join("masks", "extras") if name in EVAL_QUICK_0846A else "masks"
+    return os.path.join("masks", "extras") if (name in EVAL_QUICK_0846A or name in MESHES_0257 or name.startswith("ph257_hx6_")) else "masks"
 
 
 def _assemble_0846a_eval(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=False):
@@ -1753,6 +1791,9 @@ def step1_volume(name, seg, zid, workers, chunk_depth, chunk_y, chunk_x, force=F
     opts = FRAG_OPTS.get(name, {})
     if name in MESHES_0846A:
         _assemble_0846a(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=force)
+        return
+    if name in MESHES_0257 or name.startswith("ph257_hx6_"):
+        _assemble_0257(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=force)
         return
     if name in EVAL_0846A:
         _assemble_0846a_eval(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=force)
@@ -2004,7 +2045,7 @@ def process_fragment(name, seg, zid, workers, skip_norm, skip_surface, chunk_dep
     tag = f"{prefix}{name} ({zid})"
     try:
         print(f"\n{'='*70}\n{tag}  id={zid}\n{'='*70}", flush=True)
-        if name in MESHES_0846A or name in EVAL_0846A:
+        if name in MESHES_0846A or name in MESHES_0257 or name.startswith("ph257_hx6_") or name in EVAL_0846A:
             # the flat alias carries the label, surface, norm and anchors; nothing below applies to the render
             step1_volume(name, seg, zid, workers, chunk_depth, chunk_y, chunk_x, force=force)
             print(f"[done] {tag}")
@@ -2100,6 +2141,36 @@ def unlock_0846a_meshes(segs, root=os.path.dirname(os.path.abspath(__file__)), z
     return [s for s in segs if s[0] not in missing], missing
 
 
+def unlock_0257_assets(root=None, tries=3):
+    """Decrypt utils/tifxyz_0257.tar.enc if any PHerc0257 mesh or tile manifest is missing."""
+    import getpass
+
+    root = root or os.path.dirname(os.path.abspath(__file__))
+    required = [
+        os.path.join(root, "tifxyz", "prizesheet_12_14_trfix_bot_ext_flatboi_kit", "x.tif"),
+        os.path.join(root, "tifxyz", "prizesheet_12_13", "x.tif"),
+        os.path.join(root, "output", "hx6_257_labelled", "tiles.json"),
+    ]
+    if all(os.path.isfile(p) for p in required):
+        return True
+    from utils import unlock_tifxyz_0257 as vault257
+
+    if not os.path.isfile(vault257.ARCHIVE):
+        raise SystemExit(f"[0257] {vault257.ARCHIVE} not found")
+    env_pw = os.getenv("TIFXYZ_PASSPHRASE")
+    for _ in range(1 if env_pw else tries):
+        pw = env_pw or (getpass.getpass("[0257] passphrase for PHerc0257 assets: ") if sys.stdin.isatty() else "")
+        if not pw:
+            break
+        try:
+            vault257.unlock(root, pw)
+            print("[0257] decrypted PHerc0257 sheets and materials", flush=True)
+            return True
+        except ValueError as exc:
+            print(f"[0257] {exc}", flush=True)
+    raise SystemExit("[0257] passphrase required to unlock utils/tifxyz_0257.tar.enc (set TIFXYZ_PASSPHRASE)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", type=str, default=None)
@@ -2133,19 +2204,21 @@ def main():
                          "default assembly already writes them with the pinned MATCHED_SIGMAS")
     ap.add_argument("--no-degrade", action="store_true",
                     help="skip the default <id>.matched.zarr degradation of the fine scans (MATCHED_SIGMAS)")
-    ap.add_argument("--mix28", action="store_true",
-                    help="download and set up exactly the 29 sheets / patches of the default corpus: the 28 registered mix28 patches (14 PHerc0846A "
-                         "sheets + 14 donors) and the prize sheet, with exclusions, anchors and asf cues "
-                         "(see the docstring); --only adds scrolls on top")
-    ap.add_argument("--check", action="store_true", help="with --mix28: report what is missing or stale (read-only) and exit")
-    ap.add_argument("--cue-workers", type=int, default=4, help="parallel asf cue builds with --mix28 (default 4)")
-    ap.add_argument("--rebuild-cues", action="store_true", help="with --mix28: rebuild every asf cue, not only the missing ones")
+    ap.add_argument("--mix28", "--0846A", dest="mode_0846a", action="store_true",
+                    help="base mix28 dataset + all PHerc0846A sheets (alias --mix28)")
+    ap.add_argument("--0257", dest="mode_0257", action="store_true",
+                    help="PHerc0257 corpus: prizesheet_12_14_trfix_bot_ext_flatboi_kit, prizesheet_12_13, all 257 HerculeX fragments, and 20vx exclusions")
+    ap.add_argument("--check", action="store_true", help="with --0846A/--mix28: report what is missing or stale (read-only) and exit")
+    ap.add_argument("--cue-workers", type=int, default=4, help="parallel asf cue builds with --0846A (default 4)")
+    ap.add_argument("--rebuild-cues", action="store_true", help="with --0846A: rebuild every asf cue, not only the missing ones")
     args = ap.parse_args()
-    if args.check and not args.mix28:
-        ap.error("--check needs --mix28")
-    if args.mix28 and (args.from_name or args.spectral_match or args.degrader):
-        ap.error("--mix28 selects the fragments itself (--only adds scrolls on top)")
-    if args.mix28:
+    if args.mode_0846a and args.mode_0257:
+        ap.error("choose either --0846A or --0257")
+    if args.check and not args.mode_0846a:
+        ap.error("--check needs --0846A / --mix28")
+    if (args.mode_0846a or args.mode_0257) and (args.from_name or args.spectral_match or args.degrader):
+        ap.error("--0846A / --0257 selects the fragments itself (--only adds scrolls on top)")
+    if args.mode_0846a:
         from utils import mix6
         if args.check:
             sys.exit(1 if mix6.report() else 0)
@@ -2195,10 +2268,22 @@ def main():
         return
 
     segs = SEGMENTS
-    if args.mix28:
-        # exactly the 29 sheets / patches of mix28 plus any scrolls named with --only (those get the plain per-fragment pipeline)
+    if args.mode_0846a:
+        # base mix28 dataset + all 0846A sheets
         want = set(mix6.ASSEMBLER_NAMES) | {o.strip() for o in (args.only or "").split(",") if o.strip()}
         segs = [s for s in SEGMENTS if s[0] in want]
+    elif args.mode_0257:
+        unlock_0257_assets()
+        from utils import mix6
+        hx6_tiles = json.loads(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", "hx6_257_labelled", "tiles.json")).read())
+        segs = [
+            ("prizesheet_12_14_trfix_bot_ext_flatboi_kit", "", "prizesheet_12_14_trfix_bot_ext_flatboi_kit"),
+            ("prizesheet_12_13", "", "prizesheet_12_13"),
+            *((r["render"], "", r["render"]) for r in hx6_tiles),
+        ]
+        if args.only:
+            want = {o.strip() for o in args.only.split(",") if o.strip()}
+            segs = [s for s in segs if s[0] in want]
     elif args.only:
         # comma-separated list so several fragments can be forced in one run
         want = {o.strip() for o in args.only.split(",") if o.strip()}
@@ -2245,7 +2330,7 @@ def main():
 
     # HARDENING: integrity-sweep EVERY scroll (not just the ones touched this run) so a
     # partial/interrupted zarr that 'exists -> skip' silently kept gets caught and reported.
-    swept = segs if (args.mix28 or args.only) else SEGMENTS
+    swept = segs if (args.mode_0846a or args.mode_0257 or args.only) else SEGMENTS
     print(f"\n{'='*70}\n[assemble] INTEGRITY SWEEP ({len(swept)} scrolls)\n{'='*70}")
     broken = []
     for name, _seg, zid in swept:
@@ -2262,20 +2347,29 @@ def main():
     else:
         print(f"[assemble] integrity sweep: all {len(swept)} scrolls OK")
 
-    if args.mix28:
+    if args.mode_0846a:
         failed = [nm for nm, status in results if not status.startswith("OK")] + broken
         if failed:
-            sys.exit(f"[mix28] not finalized, fragments failed: {failed}")
+            sys.exit(f"[0846A] not finalized, fragments failed: {failed}")
         if locked:
-            print(f"[mix28] {len(locked)} PHerc0846A sheet(s) skipped (no passphrase), so the corpus is NOT finalized; "
+            print(f"[0846A] {len(locked)} PHerc0846A sheet(s) skipped (no passphrase), so the corpus is NOT finalized; "
                   f"rerun with the passphrase: {locked}")
             return
         # flat 1447 surfaces are written in step 4; anchors and the 3 depths of cues need every surface, so they come last
         mix6.finalize(workers=args.cue_workers, rebuild_cues=args.rebuild_cues)
         problems = mix6.report()
-        print("[mix28] data ready for train.py, finetune_readerv3.py and finetune_v8in.py" if not problems
-              else "[mix28] data NOT ready")
+        print("[0846A] data ready for train.py, finetune_readerv3.py and finetune_v8in.py" if not problems
+              else "[0846A] data NOT ready")
         sys.exit(1 if problems else 0)
+
+    if args.mode_0257:
+        failed = [nm for nm, status in results if not status.startswith("OK")] + broken
+        if failed:
+            sys.exit(f"[0257] fragments failed: {failed}")
+        from utils import final_prize_257
+        final_prize_257.build_all()
+        print("[0257] PHerc0257 sheets, aliases, and 20vx exclusions ready for finetune_studio_257.py and 257_eval.ipynb")
+        return
 
 
 if __name__ == "__main__":

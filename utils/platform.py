@@ -24,6 +24,21 @@ def detect_platform() -> PlatformType:
     return "linux-runpod"
 
 
+def get_workspace_dir() -> str:
+    """platform-aware workspace root (where train.py / utils/ etc live)"""
+    from pathlib import Path
+    repo_dir = Path(__file__).resolve().parent.parent
+    if os.name == "posix" and (repo_dir / "utils" / "mix6.py").is_file():
+        return str(repo_dir)
+    platform = detect_platform()
+    if platform == "windows":
+        return r"C:\Users\ChenJeff\Documents\vesuvius"
+    elif platform == "linux-desktop":
+        return "/media/jeff/Seagate/vesuvius"
+    else:  # linux-runpod
+        return "/vesuvius"
+
+
 def get_zarr_dir() -> str:
     """platform-aware default zarr directory (respects VESUVIUS_ZARR_PATH override)"""
     override = os.getenv("VESUVIUS_ZARR_PATH")
@@ -36,18 +51,11 @@ def get_zarr_dir() -> str:
     elif platform == "linux-desktop":
         return "/media/jeff/Seagate/ves_zarrs2"
     else:  # linux-runpod
+        from pathlib import Path
+        local_zarr = Path(__file__).resolve().parent.parent / "ves_zarrs2"
+        if local_zarr.is_dir() or not os.path.exists("/vesuvius/ves_zarrs2"):
+            return str(local_zarr)
         return "/vesuvius/ves_zarrs2"
-
-
-def get_workspace_dir() -> str:
-    """platform-aware workspace root (where train.py / utils/ etc live)"""
-    platform = detect_platform()
-    if platform == "windows":
-        return r"C:\Users\ChenJeff\Documents\vesuvius"
-    elif platform == "linux-desktop":
-        return "/media/jeff/Seagate/vesuvius"
-    else:  # linux-runpod
-        return "/vesuvius"
 
 
 def is_high_perf() -> bool:
