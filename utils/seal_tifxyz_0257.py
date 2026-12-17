@@ -19,7 +19,7 @@ OPENSSL = ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-pas
 
 def default_paths() -> list[str]:
     paths = [
-        "tifxyz/prizesheet_12_14_trfix_bot_ext_flatboi_kit",
+        "tifxyz/prizesheet_12_16",
         "tifxyz/prizesheet_12_13",
         "tifxyz/hx6_257_tiles",
         "output/hx6_257_labelled/tiles.json",

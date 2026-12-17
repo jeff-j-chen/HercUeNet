@@ -92,7 +92,7 @@ VOL_0846A = (f"{BUCKET}/PHerc0846A/volumes/20250728152254-9.362um-1.2m-113keV-ma
 VOL_0257 = (f"{BUCKET}/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked.zarr/0", "18872,8388,8388")
 PRIZE_NAME = "PRIZESHEET_11_19_flatboi"  # utils/mix6.py PRIZE_SHEET
 MESHES_0257 = {
-    "prizesheet_12_14_trfix_bot_ext_flatboi_kit": ("prizesheet_12_14_trfix_bot_ext_flatboi_kit", "20261214130000", "prizesheet_12_14_trfix_bot_ext_flatboi_kit"),
+    "prizesheet_12_16": ("prizesheet_12_16", "20261214130000", "prizesheet_12_16"),
     "prizesheet_12_13": ("prizesheet_12_13", "20261213130000", "prizesheet_12_13"),
 }
 MESHES_0846A = {
@@ -1728,8 +1728,9 @@ def _assemble_0257(name, zid, workers, chunk_depth, chunk_y, chunk_x, force=Fals
         mesh = f"hx6_257_tiles/{tile}"
     os.makedirs(ZARR_DIR, exist_ok=True)
     os.makedirs(test_assembler.EXTRAS_MASK_DIR, exist_ok=True)
+    cy, cx = max(chunk_y, 256), max(chunk_x, 256)
     _zid, status = test_assembler.render_fragment(
-        zid, mesh, *VOL_0257, workers, ZARR_DIR, test_assembler.SCRIPT_DIR, chunk_depth, chunk_y, chunk_x,
+        zid, mesh, *VOL_0257, workers, ZARR_DIR, test_assembler.SCRIPT_DIR, chunk_depth, cy, cx,
         force=force, mask_dir=test_assembler.EXTRAS_MASK_DIR, output_dtype=test_assembler.EXTRAS_DTYPE,
         drop_cache=True, crop_valid=False)
     if not status.startswith("OK"):
@@ -2147,7 +2148,7 @@ def unlock_0257_assets(root=None, tries=3):
 
     root = root or os.path.dirname(os.path.abspath(__file__))
     required = [
-        os.path.join(root, "tifxyz", "prizesheet_12_14_trfix_bot_ext_flatboi_kit", "x.tif"),
+        os.path.join(root, "tifxyz", "prizesheet_12_16", "x.tif"),
         os.path.join(root, "tifxyz", "prizesheet_12_13", "x.tif"),
         os.path.join(root, "output", "hx6_257_labelled", "tiles.json"),
     ]
@@ -2207,7 +2208,7 @@ def main():
     ap.add_argument("--mix28", "--0846A", dest="mode_0846a", action="store_true",
                     help="base mix28 dataset + all PHerc0846A sheets (alias --mix28)")
     ap.add_argument("--0257", dest="mode_0257", action="store_true",
-                    help="PHerc0257 corpus: prizesheet_12_14_trfix_bot_ext_flatboi_kit, prizesheet_12_13, all 257 HerculeX fragments, and 20vx exclusions")
+                    help="PHerc0257 corpus: prizesheet_12_16, prizesheet_12_13, all 257 HerculeX fragments, and 20vx exclusions")
     ap.add_argument("--check", action="store_true", help="with --0846A/--mix28: report what is missing or stale (read-only) and exit")
     ap.add_argument("--cue-workers", type=int, default=4, help="parallel asf cue builds with --0846A (default 4)")
     ap.add_argument("--rebuild-cues", action="store_true", help="with --0846A: rebuild every asf cue, not only the missing ones")
@@ -2277,7 +2278,7 @@ def main():
         from utils import mix6
         hx6_tiles = json.loads(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", "hx6_257_labelled", "tiles.json")).read())
         segs = [
-            ("prizesheet_12_14_trfix_bot_ext_flatboi_kit", "", "prizesheet_12_14_trfix_bot_ext_flatboi_kit"),
+            ("prizesheet_12_16", "", "prizesheet_12_16"),
             ("prizesheet_12_13", "", "prizesheet_12_13"),
             *((r["render"], "", r["render"]) for r in hx6_tiles),
         ]

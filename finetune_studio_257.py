@@ -1,6 +1,6 @@
 """Studio fine-tuner for PHerc.0257: trains Studio (studio-softloss-20261023-ema.safetensors, 223M)
 for 500 steps on the 19 PHerc0257 HerculeX tiles + prizesheet_12_13, with strict 20-voxel exclusions
-against prizesheet_12_14_trfix_bot_ext_flatboi_kit (holdout_exclusion_257/).
+against prizesheet_12_16 (holdout_exclusion_257/).
 
   python3 finetune_studio_257.py              # setup (if needed) -> stage -> train (500 steps)
   python3 finetune_studio_257.py stage        # system python: stage 16 planes + ink + mask (with 20vx exclusions) -> _ves_tmp/studio_257_data

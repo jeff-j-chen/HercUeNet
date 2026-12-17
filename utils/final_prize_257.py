@@ -1,6 +1,6 @@
-"""The held-out PHerc0257 prize-sheet zones: nothing within 20 voxels of prizesheet_12_14_trfix_bot_ext_flatboi_kit may be trained on.
+"""The held-out PHerc0257 prize-sheet zones: nothing within 20 voxels of prizesheet_12_16 may be trained on.
 
-  prizesheet_12_14_trfix_bot_ext_flatboi_kit   20.0 vx (+ 1.25 vx render sampling slack + 5 px safety dilation)
+  prizesheet_12_16   20.0 vx (+ 1.25 vx render sampling slack + 5 px safety dilation)
 
 Computes exclusion masks (holdout_exclusion_257/<alias>.png) for every 257 training sheet:
   - the 19 labelled PHerc0257 HerculeX tiles (aliases 20261210*, using cropped tile meshes or full hx6_0257 mesh)
@@ -22,7 +22,7 @@ sys.path.insert(0, str(REPO))
 import cv2
 import numpy as np
 
-FINAL_MESH = "prizesheet_12_14_trfix_bot_ext_flatboi_kit"
+FINAL_MESH = "prizesheet_12_16"
 RADIUS_VOX = 20.0
 ZONES = ((FINAL_MESH, RADIUS_VOX),)
 RENDER_SLACK_VX = 1.25
@@ -114,7 +114,7 @@ def _tile_xyz_for_row(row: dict) -> np.ndarray:
 
 
 def build_all(force: bool = False) -> dict:
-    """Build 20-voxel exclusion masks against prizesheet_12_14_trfix_bot_ext_flatboi_kit for all 257 training sheets (hx6 tiles + prizesheet_12_13)."""
+    """Build 20-voxel exclusion masks against prizesheet_12_16 for all 257 training sheets (hx6 tiles + prizesheet_12_13)."""
     import tifffile
 
     EXCLUSION_DIR.mkdir(parents=True, exist_ok=True)

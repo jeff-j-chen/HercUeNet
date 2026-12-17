@@ -207,8 +207,8 @@ ALL_SEGMENTS = {
 # is a zone no model may see (the label itself is not read by any other corpus)
 PRIZE_SEGMENTS = {str(HOLDOUT): Segment(HOLDOUT_RENDER, "0846A", FLAT_DEPTH_0846A, False, HOLDOUT_NAME)}
 
-# PHerc0257 sheets: prizesheet_12_14_trfix_bot_ext_flatboi_kit is the held-out prize sheet; prizesheet_12_13 + 19 hx6 tiles are training targets (with 20vx exclusions)
-PRIZE_257_FINAL_SHEET = "prizesheet_12_14_trfix_bot_ext_flatboi_kit"
+# PHerc0257 sheets: prizesheet_12_16 is the held-out prize sheet; prizesheet_12_13 + 19 hx6 tiles are training targets (with 20vx exclusions)
+PRIZE_257_FINAL_SHEET = "prizesheet_12_16"
 PRIZE_257_FINAL_ALIAS = "20261214130000"
 TRAIN_257_SHEET = "prizesheet_12_13"
 TRAIN_257_ALIAS = "20261213130000"

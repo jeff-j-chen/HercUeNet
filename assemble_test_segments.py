@@ -71,10 +71,10 @@ def volume_voxel_um(vol_base):
         raise ValueError(f"no voxel size in volume url {vol_base}")
     return float(match.group(1))
 
-# OUTPUT zarr chunks optimized for arbitrary 192px contexts and 8-slice windows
-DEFAULT_CHUNK_DEPTH = 8   # matches 8-slice depth windows in triple mode
-DEFAULT_CHUNK_Y = 64      # balances arbitrary 192px context reads and chunk over-read
-DEFAULT_CHUNK_X = 64
+# OUTPUT zarr chunks: 256x256 XY cuts NFS chunk-file count 16x vs 64x64 while keeping 8-slice depth windows
+DEFAULT_CHUNK_DEPTH = 8
+DEFAULT_CHUNK_Y = 256
+DEFAULT_CHUNK_X = 256
 
 # output zarr dir: honor $VESUVIUS_ZARR_PATH (same var config/precompute read); default is
 # /vesuvius/ves_zarrs2 on linux, the local documents path on windows.
@@ -152,7 +152,8 @@ class LowDiskError(RuntimeError):
 def _disk_ok(path):
     if _LOW_DISK.is_set():
         return False
-    if _MIN_FREE_BYTES and shutil.disk_usage(path).free < _MIN_FREE_BYTES:
+    min_bytes = 2 * 1024**3 if os.path.abspath(path).startswith("/dev/shm") else _MIN_FREE_BYTES
+    if min_bytes and shutil.disk_usage(path).free < min_bytes:
         _LOW_DISK.set()
         return False
     return True
@@ -194,7 +195,8 @@ def _load_raw_chunk(cache_dir, zc, yc, xc):
     chunk_bytes = RAW_CHUNK * RAW_CHUNK * RAW_CHUNK
     try:
         if os.path.getsize(p) == chunk_bytes:
-            return np.frombuffer(open(p, "rb").read(), dtype=np.uint8).reshape(RAW_CHUNK, RAW_CHUNK, RAW_CHUNK)
+            with open(p, "rb") as handle:
+                return np.frombuffer(handle.read(), dtype=np.uint8).reshape(RAW_CHUNK, RAW_CHUNK, RAW_CHUNK)
     except Exception:
         pass
     return None  # air / missing -> caller fills 0
@@ -298,36 +300,45 @@ def render_surface_volume(mesh_dir, cache_dir, vol_base, vol_shape, layers, norm
         offsets = np.array([0.0])
 
     # ---- phase A: figure out every chunk any layer touches, download once (threaded) ----
-    # encode each chunk coord as a single int64 (zc,yc,xc) and take ONE unique over all
-    # offsets concatenated — far faster than np.unique(axis=0) structured row-sort per offset.
-    GYC = vol_shape[1] // RAW_CHUNK + 2   # y-chunk stride for encoding
-    GXC = vol_shape[2] // RAW_CHUNK + 2   # x-chunk stride
-    vm = validu
-    codes_all = []
-    # trilinear reads the floor and floor+1 voxel on every axis
-    corners = [(dz, dy, dx) for dz in (0, 1) for dy in (0, 1) for dx in (0, 1)] if interpolate else [None]
-    for off in offsets:
-        if normals is not None:
-            xs = Xu[vm] + normals[..., 0][vm] * off
-            ys = Yu[vm] + normals[..., 1][vm] * off
-            zs = Zu[vm] + normals[..., 2][vm] * off
-        else:
-            xs, ys, zs = Xu[vm], Yu[vm], Zu[vm]
-        for corner in corners:
-            if corner is None:
-                zr, yr, xr = np.rint(zs), np.rint(ys), np.rint(xs)
+    # Compute exact per-tile 3D AABBs across the extreme depth offsets in one fast pass (<<1s vs 224 full-grid passes)
+    need = set()
+    off_min, off_max = float(offsets.min()), float(offsets.max())
+    pad_hi = 1 if interpolate else 0
+    tile_a = 64
+    for ty in range(0, H, tile_a):
+        y_sl = slice(ty, ty + tile_a)
+        for tx in range(0, W, tile_a):
+            x_sl = slice(tx, tx + tile_a)
+            keep = validu[y_sl, x_sl]
+            if not keep.any():
+                continue
+            xu, yu, zu = Xu[y_sl, x_sl][keep], Yu[y_sl, x_sl][keep], Zu[y_sl, x_sl][keep]
+            if normals is not None:
+                nx = normals[..., 0][y_sl, x_sl][keep]
+                ny = normals[..., 1][y_sl, x_sl][keep]
+                nz = normals[..., 2][y_sl, x_sl][keep]
+                x0, x1 = xu + nx * off_min, xu + nx * off_max
+                y0, y1 = yu + ny * off_min, yu + ny * off_max
+                z0, z1 = zu + nz * off_min, zu + nz * off_max
+                x_lo, x_hi = float(min(x0.min(), x1.min())), float(max(x0.max(), x1.max()))
+                y_lo, y_hi = float(min(y0.min(), y1.min())), float(max(y0.max(), y1.max()))
+                z_lo, z_hi = float(min(z0.min(), z1.min())), float(max(z0.max(), z1.max()))
             else:
-                zr, yr, xr = np.floor(zs) + corner[0], np.floor(ys) + corner[1], np.floor(xs) + corner[2]
-            zc = (np.clip(zr, 0, vol_shape[0] - 1).astype(np.int64)) // RAW_CHUNK
-            yc = (np.clip(yr, 0, vol_shape[1] - 1).astype(np.int64)) // RAW_CHUNK
-            xc = (np.clip(xr, 0, vol_shape[2] - 1).astype(np.int64)) // RAW_CHUNK
-            codes_all.append(np.unique((zc * GYC + yc) * GXC + xc))
-    codes = np.unique(np.concatenate(codes_all))
-    zc = codes // (GYC * GXC)
-    rem = codes % (GYC * GXC)
-    yc = rem // GXC
-    xc = rem % GXC
-    need = set(zip(zc.tolist(), yc.tolist(), xc.tolist()))
+                x_lo, x_hi = float(xu.min()), float(xu.max())
+                y_lo, y_hi = float(yu.min()), float(yu.max())
+                z_lo, z_hi = float(zu.min()), float(zu.max())
+            if interpolate:
+                zc0, zc1 = max(0, int(np.floor(z_lo))) // RAW_CHUNK, min(vol_shape[0] - 1, int(np.floor(z_hi)) + pad_hi) // RAW_CHUNK
+                yc0, yc1 = max(0, int(np.floor(y_lo))) // RAW_CHUNK, min(vol_shape[1] - 1, int(np.floor(y_hi)) + pad_hi) // RAW_CHUNK
+                xc0, xc1 = max(0, int(np.floor(x_lo))) // RAW_CHUNK, min(vol_shape[2] - 1, int(np.floor(x_hi)) + pad_hi) // RAW_CHUNK
+            else:
+                zc0, zc1 = max(0, int(np.rint(z_lo))) // RAW_CHUNK, min(vol_shape[0] - 1, int(np.rint(z_hi))) // RAW_CHUNK
+                yc0, yc1 = max(0, int(np.rint(y_lo))) // RAW_CHUNK, min(vol_shape[1] - 1, int(np.rint(y_hi))) // RAW_CHUNK
+                xc0, xc1 = max(0, int(np.rint(x_lo))) // RAW_CHUNK, min(vol_shape[2] - 1, int(np.rint(x_hi))) // RAW_CHUNK
+            for zc in range(zc0, zc1 + 1):
+                for yc in range(yc0, yc1 + 1):
+                    for xc in range(xc0, xc1 + 1):
+                        need.add((zc, yc, xc))
     print(f"[chunks] {len(need)} unique chunks to ensure (~{len(need)*2/1024:.1f} GB max)", flush=True)
 
     jobs = [(zc, yc, xc, cache_dir, vol_base) for (zc, yc, xc) in sorted(need)]
@@ -385,53 +396,70 @@ def render_surface_volume(mesh_dir, cache_dir, vol_base, vol_shape, layers, norm
         return gather(np.rint(zs), np.rint(ys), np.rint(xs))
 
     def sample_trilinear(tile=256):
-        """all layers at once, per output tile: one dense block from cached chunks + map_coordinates(order=1)."""
+        """all layers at once, in parallel across output tiles with a thread-safe LRU chunk cache."""
+        from collections import OrderedDict
         from scipy.ndimage import map_coordinates
 
         result = np.zeros((len(offsets), H, W), dtype=np.uint8)
         upper = np.array(vol_shape)[:, None, None] - 1
-        chunks = {}
+        off_arr = offsets[None, :, None].astype(np.float32)
+        chunks = OrderedDict()
+        cache_lock = threading.Lock()
+        max_chunks = 2048  # ~4 GB RAM ceiling
 
         def chunk(key):
-            if key not in chunks:
-                if len(chunks) > 1024:
-                    chunks.clear()
-                chunks[key] = _load_raw_chunk(cache_dir, *key)
-            return chunks[key]
+            with cache_lock:
+                if key in chunks:
+                    chunks.move_to_end(key)
+                    return chunks[key]
+            data = _load_raw_chunk(cache_dir, *key)
+            with cache_lock:
+                chunks[key] = data
+                chunks.move_to_end(key)
+                if len(chunks) > max_chunks:
+                    chunks.popitem(last=False)
+            return data
 
-        for ty in range(0, H, tile):
-            for tx in range(0, W, tile):
-                window = (slice(ty, ty + tile), slice(tx, tx + tile))
-                keep = validu[window]
-                if not keep.any():
-                    continue
-                base = np.stack([Zu[window][keep], Yu[window][keep], Xu[window][keep]])
-                if normals is None:
-                    pts = base[:, None, :]
-                else:
-                    direction = np.stack([normals[..., axis][window][keep] for axis in (2, 1, 0)])
-                    pts = base[:, None, :] + direction[:, None, :] * offsets[None, :, None].astype(np.float32)
-                pts = np.clip(pts, 0, upper)
-                flat = pts.reshape(3, -1)
-                lo = np.floor(flat.min(1)).astype(int)
-                hi = np.minimum(np.floor(flat.max(1)).astype(int) + 2, vol_shape)
-                block = np.zeros(tuple(hi - lo), dtype=np.uint8)
-                for zc in range(lo[0] // RAW_CHUNK, (hi[0] - 1) // RAW_CHUNK + 1):
-                    for yc in range(lo[1] // RAW_CHUNK, (hi[1] - 1) // RAW_CHUNK + 1):
-                        for xc in range(lo[2] // RAW_CHUNK, (hi[2] - 1) // RAW_CHUNK + 1):
-                            data = chunk((zc, yc, xc))
-                            if data is None:
-                                continue
-                            src, dst = [], []
-                            for axis, c in enumerate((zc, yc, xc)):
-                                a = max(lo[axis], c * RAW_CHUNK)
-                                b = min(hi[axis], (c + 1) * RAW_CHUNK)
-                                src.append(slice(a - c * RAW_CHUNK, b - c * RAW_CHUNK))
-                                dst.append(slice(a - lo[axis], b - lo[axis]))
-                            block[tuple(dst)] = data[tuple(src)]
-                values = map_coordinates(block, flat - lo[:, None], order=1, mode="nearest", output=np.float32)
-                values = np.clip(np.rint(values), 0, 255).astype(np.uint8).reshape(len(offsets), -1)
-                result[:, window[0], window[1]][:, keep] = values
+        def run_tile(pos):
+            ty, tx = pos
+            window = (slice(ty, min(ty + tile, H)), slice(tx, min(tx + tile, W)))
+            keep = validu[window]
+            if not keep.any():
+                return
+            base = np.stack([Zu[window][keep], Yu[window][keep], Xu[window][keep]])
+            if normals is None:
+                pts = base[:, None, :]
+            else:
+                direction = np.stack([normals[..., axis][window][keep] for axis in (2, 1, 0)])
+                pts = base[:, None, :] + direction[:, None, :] * off_arr
+            pts = np.clip(pts, 0, upper)
+            flat = pts.reshape(3, -1)
+            lo = np.floor(flat.min(1)).astype(int)
+            hi = np.minimum(np.floor(flat.max(1)).astype(int) + 2, vol_shape)
+            block = np.zeros(tuple(hi - lo), dtype=np.uint8)
+            for zc in range(lo[0] // RAW_CHUNK, (hi[0] - 1) // RAW_CHUNK + 1):
+                for yc in range(lo[1] // RAW_CHUNK, (hi[1] - 1) // RAW_CHUNK + 1):
+                    for xc in range(lo[2] // RAW_CHUNK, (hi[2] - 1) // RAW_CHUNK + 1):
+                        data = chunk((zc, yc, xc))
+                        if data is None:
+                            continue
+                        src, dst = [], []
+                        for axis, c in enumerate((zc, yc, xc)):
+                            a = max(lo[axis], c * RAW_CHUNK)
+                            b = min(hi[axis], (c + 1) * RAW_CHUNK)
+                            src.append(slice(a - c * RAW_CHUNK, b - c * RAW_CHUNK))
+                            dst.append(slice(a - lo[axis], b - lo[axis]))
+                        block[tuple(dst)] = data[tuple(src)]
+            values = map_coordinates(block, flat - lo[:, None], order=1, mode="nearest", output=np.float32)
+            values = np.clip(np.rint(values), 0, 255).astype(np.uint8).reshape(len(offsets), -1)
+            th, tw = keep.shape
+            sub = np.zeros((len(offsets), th, tw), dtype=np.uint8)
+            sub[:, keep] = values
+            result[:, window[0], window[1]] = sub
+
+        tiles = [(ty, tx) for ty in range(0, H, tile) for tx in range(0, W, tile)]
+        with ThreadPoolExecutor(max_workers=min(16, max(4, workers))) as pool:
+            list(pool.map(run_tile, tiles))
         return result
 
     # write zarr
@@ -661,7 +689,11 @@ def render_fragment(zid, mesh_sub, vol_base, vol_shape, workers, out_dir, script
     mesh_dir = os.path.join(script_dir, "tifxyz", mesh_sub)
     out_zarr = os.path.join(out_dir, f"{zid}.zarr")
     mask_path = os.path.join(mask_dir, f"{zid}.png")
-    cache_dir = os.path.join("_ves_tmp", f"render_{zid}")
+    shm_free = shutil.disk_usage("/dev/shm").free if os.path.isdir("/dev/shm") else 0
+    if drop_cache and shm_free >= 12 * 1024**3:
+        cache_dir = f"/dev/shm/ves_render_{zid}_{os.getpid()}"
+    else:
+        cache_dir = os.path.join("_ves_tmp", f"render_{zid}")
 
     if force:
         shutil.rmtree(out_zarr, ignore_errors=True)
@@ -735,6 +767,8 @@ def render_fragment(zid, mesh_sub, vol_base, vol_shape, workers, out_dir, script
         import traceback
         print(f"  [WARN] render failed for {zid}: {e}")
         traceback.print_exc()
+        if cache_dir.startswith("/dev/shm"):
+            shutil.rmtree(cache_dir, ignore_errors=True)
         return (zid, f"FAIL: {e}")
 
 

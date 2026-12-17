@@ -4,7 +4,8 @@ Workflow
   1. draw on output/studio_257_hx6_full/<run>/overlay_a70/<tile>.png (tile = r<row>_c<col>) in your own program: an image of the SAME size as the overlay,
      saved as dilated_inklabels/<tile>.png. 255 = ink; 0 = background; ~127 (anything solid in 48..207) = "unsure": half a letter, a letter you can't read,
      the continuation of a stroke. Unsure pixels are IGNORED by the trainer: neither ink nor background.
-     Blank pixels only count as "no ink" within --negative-radius (default 96 px) of ink / unsure strokes, so an undrawn letter further away is never
+     Blank pixels only count as "no ink" within an ellipse around ink / unsure strokes: --negative-radius vertical (default 96 px) and
+     --negative-radius-x horizontal (default 48 px, half the vertical expansion), so an undrawn letter further away is never
      punished (--negative-radius 0: the whole crop). Draw 127 over an unlabelled letter that sits right next to a labelled one. Only the region around the
      drawing (+ radius + 128 px of context) is rendered, so labelling one letter costs a small crop. Optional: train_masks/<tile>.png (255 = the region whose
      blank pixels are real negatives, or 119 for hard negatives): it replaces the ring. `ingest --full-tile` keeps the whole tile.
@@ -45,7 +46,8 @@ RUNS = REPO / "output" / "studio_257_hx6_full"
 MANIFEST = REPO / "output" / "hx6_257_labelled" / "tiles.json"
 ROW_CHUNK, BLOCK_COLS, STEP = 330, 128, 16
 CROP_MARGIN_PX = 384  # context rendered around the drawing when --negative-radius is 0 (whole crop supervised)
-NEGATIVE_RADIUS_PX = 96  # default: only pixels this close to drawn ink / unsure strokes may count as "no ink"
+NEGATIVE_RADIUS_PX = 96  # default vertical negative radius around drawn ink / unsure strokes
+NEGATIVE_RADIUS_X_PX = 48  # default horizontal negative radius (half the vertical expansion)
 MIN_FREE_GB = 100
 TILE = re.compile(r"r(\d+)_c(\d+)")
 
@@ -168,11 +170,12 @@ def build_render(name, shape, bounds, grids):
     return mask, write_exclusion(alias, grids, bounds, mask)
 
 
-def ingest(names, force=False, full_tile=False, radius=NEGATIVE_RADIUS_PX):
+def ingest(names, force=False, full_tile=False, radius=NEGATIVE_RADIUS_PX, radius_x=None):
     import tifffile
 
     from utils.dataloader import split_extra_labels
 
+    rx = (radius // 2 if radius > 0 else 0) if radius_x is None else radius_x
     gh, gw = grid_shape()
     rows = {r["tile"]: r for r in load_manifest()}
     todo = []
@@ -183,7 +186,7 @@ def ingest(names, force=False, full_tile=False, radius=NEGATIVE_RADIUS_PX):
             print(f"[ingest] {name}: no drawing at dilated_inklabels/{name}.png, skipped")
             continue
         split_path = REPO / "train_masks" / f"{name}.png"
-        stamp = sha1(label_file) + (sha1(split_path) if split_path.is_file() else "") + f"|F{int(full_tile)}R{radius}|" + final_prize_257.stamp()
+        stamp = sha1(label_file) + (sha1(split_path) if split_path.is_file() else "") + f"|F{int(full_tile)}R{radius}X{rx}|" + final_prize_257.stamp()
         if not force and rows.get(name, {}).get("stamp") == stamp:
             print(f"[ingest] {name}: up to date")
             continue
@@ -242,11 +245,11 @@ def ingest(names, force=False, full_tile=False, radius=NEGATIVE_RADIUS_PX):
                 remove([name])
                 rows.pop(name, None)
             continue
-        # which pixels may count as "no ink": the train region you drew, else a ring of `radius` px around the ink and the unsure strokes, else (radius 0) the whole crop
+        # which pixels may count as "no ink": the train region you drew, else an ellipse (rx horizontal, radius vertical) around ink & unsure strokes, else (radius 0) the whole crop
         if split is not None:
             region = mask & split
         elif radius > 0:
-            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * max(0, rx) + 1, 2 * radius + 1))
             region = mask & (cv2.dilate((ink | unsure).astype(np.uint8), kernel) > 0)
         else:
             region = mask
@@ -257,7 +260,7 @@ def ingest(names, force=False, full_tile=False, radius=NEGATIVE_RADIUS_PX):
         supervised = int((region & ~exclusion & ~unsure).sum())
         rows[name] = {"tile": name, "alias": alias, "render": render_of(name), "crop_cells": list(crop), "tile_offset_px": [oy, ox], "shape": list(shape),
                       "ink_px": int(ink.sum()), "unsure_px": int(unsure.sum()), "ink_px_trained": kept, "excluded_px": int(exclusion.sum()),
-                      "supervised_px": supervised, "negative_radius_px": radius, "stamp": stamp}
+                      "supervised_px": supervised, "negative_radius_px": radius, "negative_radius_x_px": rx, "stamp": stamp}
         save_manifest(list(rows.values()))
         print(f"[ingest] {name} -> alias {alias}: crop {shape[1]}x{shape[0]} px of the {tile_shape[1]}x{tile_shape[0]} tile at (y {oy}, x {ox}), ink {int(ink.sum())} px "
               f"({kept} outside the exclusion), unsure {int(unsure.sum())} px (ignored), supervised {supervised} px, excluded {int(exclusion.sum())} px", flush=True)
@@ -311,7 +314,9 @@ def main():
     ing.add_argument("tiles", nargs="*")
     ing.add_argument("--force", action="store_true", help="redo even when the drawing is unchanged")
     ing.add_argument("--negative-radius", type=int, default=NEGATIVE_RADIUS_PX,
-                     help="px around the ink and unsure strokes whose blank pixels are trained as no ink (default %(default)s; 0 = the whole crop)")
+                     help="vertical px around ink/unsure strokes whose blank pixels are trained as no ink (default %(default)s; 0 = whole crop)")
+    ing.add_argument("--negative-radius-x", type=int, default=None,
+                     help="horizontal px around ink/unsure strokes (default: half of --negative-radius, i.e. 48 px)")
     ing.add_argument("--full-tile", action="store_true", help="render and supervise the whole tile instead of the region around the drawing")
     rem = sub.add_parser("remove")
     rem.add_argument("tiles", nargs="+")
@@ -319,7 +324,7 @@ def main():
     if args.command == "status":
         status()
     elif args.command == "ingest":
-        ingest([Path(t).stem for t in args.tiles] or drawn_tiles(), args.force, args.full_tile, args.negative_radius)
+        ingest([Path(t).stem for t in args.tiles] or drawn_tiles(), args.force, args.full_tile, args.negative_radius, args.negative_radius_x)
     else:
         remove([Path(t).stem for t in args.tiles])
 
